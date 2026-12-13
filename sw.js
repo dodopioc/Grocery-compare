@@ -1,5 +1,5 @@
 // Service worker : l'application fonctionne hors ligne une fois ouverte.
-const VERSION = 'v1';
+const VERSION = 'v2';
 const SHELL = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css',
   'js/app.js', 'js/db.js', 'js/parser.js', 'js/search.js', 'js/text.js', 'js/chart.js', 'js/ocr.js', 'js/ai.js',

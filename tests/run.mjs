@@ -66,8 +66,70 @@ test('un article nommé "promo" n\'est pas une remise', () => {
   assert.equal(r.items.length, 2);
 });
 
+
+const truffaut = `JARDINERIE
+VILLE
+1 rue Exemple
+00000 VILLE
+Tél. : 00 00 00 00 00
+Le 09/12/2026 15:09 Ticket n° 0001
+Mag :001 - Caisse :01
+Caissier(e) :001
+Client 0000000000
+Carte : 0000000000000000000
+77127 ABIES NORDMAN 175/200 COU
+                   =    53.00 €
+445627 ALIBIO POULE PONDEUSE 8 K
+                   =    16.99 €
+1053218 CAT DRY CHICKEN 4KG
+                   =    45.99 €
+374558 FOIN PREMIUM PISSENLIT 20
+                   =     5.79 €
+784502 BALLE HERBE A CHAT
+                         2.99 €
+1110089 GUIRLANDE ROSE ANGE OR 2M
+                   =     5.99 €
+Total                  209.28 €
+*     COUPONS de 5 €
+Total                  209.28 €
+* Retrait N points = -50 pts
+Carte bancaire     :   209.28 €
+Taux TVA   Montant H.T.   T.V.A
+5.50 %     16.10 €        0.89 €
+13 article(s)`;
+
+test('ticket de jardinerie : libellé puis « = prix » à la ligne', () => {
+  const r = parseReceipt(truffaut);
+  assert.equal(r.date, '2026-12-09');
+  assert.equal(r.total, 209.28);
+  assert.deepEqual(r.items.map((i) => [i.label, i.total]), [
+    ['ABIES NORDMAN 175/200 COU', 53], ['ALIBIO POULE PONDEUSE 8 K', 16.99], ['CAT DRY CHICKEN 4KG', 45.99],
+    ['FOIN PREMIUM PISSENLIT 20', 5.79], ['BALLE HERBE A CHAT', 2.99], ['GUIRLANDE ROSE ANGE OR 2M', 5.99],
+  ]);
+});
+
+test('texte OCR bruité : pas d\'article fantôme', () => {
+  const noisy = `1083218 CAT DkY CHICKEN -KG 4 à
+;            ‘    10 *      46.95 € \\.
+314956 FOIN (EM DISSEHLIQUN 1 U
+y |    .      2    b.79 €
+1053207 CAT : EN URY/ CHICKEN ?         _
+_    CS     =7  W4,99 €
+184507 BALLE HE ‘Ha A CHAT
+20°       =   2.X) €`;
+  const r = parseReceipt(noisy);
+  assert.deepEqual(r.items.map((i) => i.total), [46.95, 4.99]);
+  assert.ok(r.items[0].label.startsWith('CAT DkY CHICKEN'));
+});
+
 const products = ['Courgette vrac', "McDonald's menu", 'Couscous', 'Mini courgettes', 'Écouteurs', 'Coulommiers', 'Tomate']
   .map((name, i) => ({ id: String(i), name }));
+
+test('bruit en tête de libellé et « total » mal lu', () => {
+  const r = parseReceipt(`% 3 314% FOIN PREMIUM\n= 6,79 €\n9 445627 ALIBIO POULE 16,99 €\nÀ totan ‘à  209,28\nMtal ; j  29,20`);
+  assert.deepEqual(r.items.map((i) => i.label), ['FOIN PREMIUM', 'ALIBIO POULE']);
+  assert.equal(r.total, 209.28);
+});
 
 test('recherche « cou » : pas de McDonald\'s, ordre pertinent', () => {
   const names = searchProducts(products, 'cou').map((r) => r.product.name);

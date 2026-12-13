@@ -102,7 +102,9 @@ async function handlePhoto(file) {
   };
   try {
     let result;
-    if ($('#use-ai').checked && !$('#ai-toggle-line').hidden) {
+    const usedAi = $('#use-ai').checked && !$('#ai-toggle-line').hidden;
+    scan.usedAi = usedAi;
+    if (usedAi) {
       const { readReceiptWithClaude } = await import('./ai.js');
       result = await readReceiptWithClaude(file, setProgress);
       scan.rawText = '(lecture par l\'IA)';
@@ -141,11 +143,34 @@ function startReview(items) {
   $('#product-names').replaceChildren(...db.get().products.map((p) => h('option', { value: p.name })));
   $('#raw-text').textContent = scan.rawText;
   $('#raw-text-box').hidden = !scan.rawText;
+  renderHint(items);
   $('#scan-step1').hidden = true;
   $('#scan-step2').hidden = false;
   $('#progress-card').hidden = true;
   renderLines();
   window.scrollTo(0, 0);
+}
+
+/** Lecture locale douteuse : on le dit et on propose des solutions. */
+function renderHint(items) {
+  const box = $('#review-hint');
+  const sum = round2(items.reduce((a, l) => a + (Number.isFinite(l.total) ? l.total : 0), 0));
+  const t = scan.ticketTotal;
+  const poor = scan.rawText && !scan.usedAi &&
+    (items.length < 3 || (Number.isFinite(t) && t > 0 && Math.abs(t - sum) / t > 0.15) || !Number.isFinite(t));
+  box.hidden = !poor;
+  if (!poor) return;
+  const hasKey = !!localStorage.getItem('comparo.anthropicKey');
+  box.replaceChildren(
+    h('p', {}, h('strong', {}, '⚠️ Lecture probablement incomplète'),
+      Number.isFinite(t) ? ` : ${formatPrice(sum)} lus sur ${formatPrice(t)} au total.` : '.'),
+    h('p', {}, 'La lecture sur le téléphone a du mal avec les tickets froissés ou pliés. Pour une meilleure photo : défroissez le ticket, posez-le à plat sur un fond sombre, '
+      + 'en pleine lumière sans ombre, et photographiez-le de près, par morceaux si le ticket est long.'),
+    hasKey
+      ? h('p', {}, 'Vous pouvez aussi cocher « Lecture par l\'IA » avant de reprendre la photo.')
+      : h('p', {}, 'Pour une lecture fiable même sur un ticket froissé, activez la lecture par l\'IA dans ',
+        h('button', { class: 'btn link', onclick: () => showView('settings') }, 'Réglages'), '.'),
+  );
 }
 
 function renderLines() {

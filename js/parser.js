@@ -7,8 +7,8 @@
 import { normalize, round2, toNumber, prettyName } from './text.js';
 
 const PRICE = String.raw`-?\d{1,4}[.,]\d{2}`;
-const PRICE_AT_END = new RegExp(String.raw`(${PRICE})\s*(?:€|eur|euros?)?\s*(?:[a-d]|\d{1,2}|\*|[a-d]\d)?\s*$`, 'i');
-const ONLY_PRICE = new RegExp(String.raw`^\s*(${PRICE})\s*(?:€|eur)?\s*[a-d]?\s*$`, 'i');
+const PRICE_AT_END = new RegExp(String.raw`(${PRICE})\s*(?:€|eur|euros?)?\s*(?:[a-d]|\d{1,2}|\*|[a-d]\d)?[\s\\|.,;:'"_~*-]*$`, 'i');
+const ONLY_PRICE = new RegExp(String.raw`^[\s=:;|'"*.,_~-]*(${PRICE})\s*(?:€|eur)?\s*[a-d]?\s*$`, 'i');
 const WEIGHT = /(\d{1,3}[.,]\d{1,3})\s*k\s*g\s*[x×*]\s*(\d{1,4}[.,]\d{2})\s*(?:€|eur|euros?)?\s*(?:\/\s*k\s*g)?/i;
 const QTY = /(?:^|\s)(\d{1,3})\s*[x×*]\s*(\d{1,4}[.,]\d{2})\s*(?:€|eur)?(?:\s*\/?\s*u(?:nit[eé])?\b)?/i;
 
@@ -26,6 +26,21 @@ const SKIP = [
 ];
 const DISCOUNT = /^(remise|reduc|reduction|bon|coupon|avantage|offre|ristourne)$/;
 
+function editDistance(a, b) {
+  const dp = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
+  for (let j = 1; j <= b.length; j++) dp[0][j] = j;
+  for (let i = 1; i <= a.length; i++)
+    for (let j = 1; j <= b.length; j++)
+      dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+  return dp[a.length][b.length];
+}
+
+/** « Total », y compris mal lu par l'OCR (« totan », « lotal », « tota1 »). */
+function isTotalLine(norm) {
+  if (/sous[ -]?total/.test(norm)) return false;
+  return norm.split(/[^a-z0-9]+/).some((w) => w === 'total' || (w.length >= 4 && w.length <= 6 && editDistance(w, 'total') <= 1));
+}
+
 function isSkipped(norm) {
   return SKIP.some((re) => re.test(norm));
 }
@@ -34,9 +49,22 @@ function letters(s) {
   return (s.match(/[a-zà-ÿ]/gi) || []).length;
 }
 
+/** Contient au moins un vrai mot (3 lettres d'affilée) : sinon c'est du bruit d'OCR. */
+function hasWord(s) {
+  return /[a-zà-ÿ]{3,}/i.test(s);
+}
+
+/** Retire le bruit et le code article en tête : « % 3 314% FOIN » -> « FOIN », mais garde « 6 OEUFS ». */
+function stripLeadingNoise(s) {
+  const t = s.trim().split(/\s+/);
+  const noLetters = (w) => w !== undefined && !/[a-zà-ÿ]/i.test(w);
+  while (t.length > 1 && noLetters(t[0]) && (/[^0-9]/.test(t[0]) || t[0].length >= 4 || noLetters(t[1]))) t.shift();
+  return t.join(' ');
+}
+
 function cleanLabel(s) {
-  return s
-    .replace(/[|_~=]+/g, ' ')
+  return stripLeadingNoise(s)
+    .replace(/[|_~={}\\]+/g, ' ')
     .replace(/\s+[a-d]\s*$/i, '') // code TVA isolé en fin de libellé
     .replace(/^[\s\-*.:>]+|[\s\-*.:]+$/g, '')
     .replace(/\s+/g, ' ')
@@ -69,6 +97,7 @@ export function parseReceipt(text) {
   let pendingLabel = null; // libellé sans prix, en attente d'une ligne de poids / prix
   let pendingMeasure = null; // poids/quantité lu avant le libellé
   let lastItemLine = -2; // index de ligne du dernier article créé
+  let done = false; // après le total : plus d'articles (paiement, TVA…)
 
   const applyMeasure = (item, m) => {
     item.quantity = m.quantity;
@@ -80,11 +109,13 @@ export function parseReceipt(text) {
   lines.forEach((raw, i) => {
     const norm = normalize(raw);
     if (!date) date = parseDate(raw);
+    if (done) return;
 
     // Total du ticket
-    if (/\btotal\b/.test(norm) && !/sous[ -]?total/.test(norm)) {
+    if (isTotalLine(norm)) {
       const m = raw.match(PRICE_AT_END);
       if (m && total === null) total = toNumber(m[1]);
+      if (items.length) done = true;
       pendingLabel = null;
       return;
     }
@@ -135,7 +166,7 @@ export function parseReceipt(text) {
 
     // Ligne « 3 x 1,05 » sans total, sous le libellé
     const q0 = raw.match(QTY);
-    if (q0 && letters(raw.replace(q0[0], '')) < 2 && !new RegExp(PRICE).test(raw.slice(q0.index + q0[0].length))) {
+    if (q0 && !raw.slice(0, q0.index).trim() && letters(raw.replace(q0[0], '')) < 2 && !new RegExp(PRICE).test(raw.slice(q0.index + q0[0].length))) {
       const quantity = toNumber(q0[1]);
       const unitPrice = toNumber(q0[2]);
       const measure = { quantity, unit: 'unité', unitPrice, total: round2(quantity * unitPrice) };
@@ -180,11 +211,12 @@ export function parseReceipt(text) {
         }
       }
       label = cleanLabel(label);
-      if (letters(label) < 2) {
-        // Ligne « 2 x 1,25  2,50 » sous le libellé
-        if (measure && pendingLabel) {
+      if (!hasWord(label)) {
+        // Ligne « 2 x 1,25  2,50 » ou « = 53,00 € » sous le libellé
+        if (pendingLabel) {
           const it = makeItem(pendingLabel, price);
-          applyMeasure(it, measure);
+          if (measure) applyMeasure(it, measure);
+          else if (pendingMeasure) { applyMeasure(it, pendingMeasure); pendingMeasure = null; }
           items.push(it);
           lastItemLine = i;
         } else if (measure && items.length && lastItemLine === i - 1) {
@@ -203,12 +235,16 @@ export function parseReceipt(text) {
       return;
     }
 
+    // Ligne de bruit (OCR) : on garde le libellé en attente
+    if (!hasWord(raw)) return;
     // Libellé sans prix : on le garde pour la ligne suivante
-    pendingLabel = letters(raw) >= 3 && !parseDate(raw) ? raw : null;
+    pendingLabel = !parseDate(raw) ? raw : null;
   });
 
   const clean = items
     .filter((it) => it.label && Number.isFinite(it.total) && it.total > 0)
+    // Ligne « total » mal lue prise pour un article
+    .filter((it, _, all) => !(Number.isFinite(total) && all.length > 1 && it.total >= total * 0.9))
     .map((it) => ({
       ...it,
       label: it.label,

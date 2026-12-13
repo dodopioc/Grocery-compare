@@ -46,7 +46,7 @@ Extrais chaque article acheté.
 - Montants en euros, nombres décimaux avec un point.`;
 
 async function toBase64Jpeg(file) {
-  const canvas = await prepareImage(file, 1600, false);
+  const canvas = await prepareImage(file, { targetWidth: 1400, maxHeight: 4000, binarize: false });
   const blob = await new Promise((r) => canvas.toBlob(r, 'image/jpeg', 0.85));
   const buf = new Uint8Array(await blob.arrayBuffer());
   let bin = '';

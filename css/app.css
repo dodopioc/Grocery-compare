@@ -62,6 +62,8 @@ h2 { font-size: 1.05rem; margin: 0 0 10px; }
   background: var(--surface); border: 1px solid var(--border);
   border-radius: var(--radius); padding: 14px; margin-bottom: 12px;
 }
+.card.warn { background: var(--warn-soft); border-color: transparent; font-size: .9rem; }
+.card.warn p { margin: 0 0 6px; }
 .card.success { background: var(--good-soft); border-color: transparent; }
 label { display: block; margin-bottom: 10px; font-size: .9rem; color: var(--text-2); }
 input, select {
