@@ -1,12 +1,14 @@
 // Service worker : l'application fonctionne hors ligne une fois ouverte.
-const VERSION = 'v2';
+const VERSION = 'v3';
 const SHELL = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css',
   'js/app.js', 'js/db.js', 'js/parser.js', 'js/search.js', 'js/text.js', 'js/chart.js', 'js/ocr.js', 'js/ai.js',
   'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png',
 ];
+// Module de lecture (≈ 30 Mo) : téléchargé une fois, puis disponible hors ligne
 const OCR = [
-  'vendor/tesseract/tesseract.min.js', 'vendor/tesseract/worker.min.js', 'vendor/tesseract/lang/fra.traineddata.gz',
+  'js/paddle.js', 'vendor/ort/ort.wasm.min.mjs', 'vendor/ort/ort-wasm-simd-threaded.mjs', 'vendor/ort/ort-wasm-simd-threaded.wasm',
+  'vendor/paddleocr/det.onnx', 'vendor/paddleocr/rec.onnx', 'vendor/paddleocr/keys.txt',
 ];
 
 self.addEventListener('install', (e) => {

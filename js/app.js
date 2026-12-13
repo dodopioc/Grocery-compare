@@ -157,19 +157,18 @@ function renderHint(items) {
   const sum = round2(items.reduce((a, l) => a + (Number.isFinite(l.total) ? l.total : 0), 0));
   const t = scan.ticketTotal;
   const poor = scan.rawText && !scan.usedAi &&
-    (items.length < 3 || (Number.isFinite(t) && t > 0 && Math.abs(t - sum) / t > 0.15) || !Number.isFinite(t));
+    (items.length < 2 || (Number.isFinite(t) && t > 0 && Math.abs(t - sum) / t > 0.15));
   box.hidden = !poor;
   if (!poor) return;
   const hasKey = !!localStorage.getItem('comparo.anthropicKey');
   box.replaceChildren(
     h('p', {}, h('strong', {}, '⚠️ Lecture probablement incomplète'),
       Number.isFinite(t) ? ` : ${formatPrice(sum)} lus sur ${formatPrice(t)} au total.` : '.'),
-    h('p', {}, 'La lecture sur le téléphone a du mal avec les tickets froissés ou pliés. Pour une meilleure photo : défroissez le ticket, posez-le à plat sur un fond sombre, '
-      + 'en pleine lumière sans ombre, et photographiez-le de près, par morceaux si le ticket est long.'),
+    h('p', {}, 'Certaines lignes n\'ont pas pu être lues. Complétez-les à la main avec « Ajouter une ligne », ou reprenez la photo : '
+      + 'ticket bien à plat, en pleine lumière sans ombre, cadré en entier au plus près, et net (touchez l\'écran pour faire la mise au point).'),
     hasKey
       ? h('p', {}, 'Vous pouvez aussi cocher « Lecture par l\'IA » avant de reprendre la photo.')
-      : h('p', {}, 'Pour une lecture fiable même sur un ticket froissé, activez la lecture par l\'IA dans ',
-        h('button', { class: 'btn link', onclick: () => showView('settings') }, 'Réglages'), '.'),
+      : null,
   );
 }
 

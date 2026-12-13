@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { parseReceipt } from '../js/parser.js';
 import { searchProducts, matchRank, highlightRange } from '../js/search.js';
+import { groupRows, fixCommonConfusions } from '../js/paddle.js';
 
 let failed = 0;
 function test(name, fn) {
@@ -129,6 +130,19 @@ test('bruit en tête de libellé et « total » mal lu', () => {
   const r = parseReceipt(`% 3 314% FOIN PREMIUM\n= 6,79 €\n9 445627 ALIBIO POULE 16,99 €\nÀ totan ‘à  209,28\nMtal ; j  29,20`);
   assert.deepEqual(r.items.map((i) => i.label), ['FOIN PREMIUM', 'ALIBIO POULE']);
   assert.equal(r.total, 209.28);
+});
+
+test('OCR : regroupement des morceaux en lignes (ticket incliné)', () => {
+  const rows = groupRows([
+    { text: '1,33', cx: 400, cy: 112, thick: 20, angle: 0.03 },
+    { text: 'COURGETTE VRAC', cx: 100, cy: 103, thick: 20, angle: 0.03 },
+    { text: 'BAGUETTE', cx: 90, cy: 140, thick: 20, angle: 0.03 },
+  ]);
+  assert.deepEqual(rows, ['COURGETTE VRAC    1,33', 'BAGUETTE']);
+});
+
+test('OCR : 0 lu à la place de O', () => {
+  assert.equal(fixCommonConfusions('374558 F0IN P0T QUATTR0 20L 10.00'), '374558 FOIN POT QUATTRO 20L 10.00');
 });
 
 test('recherche « cou » : pas de McDonald\'s, ordre pertinent', () => {

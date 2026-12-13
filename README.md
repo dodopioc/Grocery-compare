@@ -5,7 +5,8 @@ Application mobile (PWA, installable sur iPhone et Android) pour comparer le pri
 ## Fonctionnement
 
 1. **Scanner** : choisissez le magasin (nom + ville ou adresse exacte), prenez le ticket en photo.
-   Le ticket est lu directement sur le téléphone (OCR en français, hors ligne) : chaque article est extrait avec
+   Le ticket est lu directement sur le téléphone, sans internet ni clé API (PaddleOCR PP-OCRv4 via onnxruntime-web,
+   environ 30 Mo téléchargés une seule fois) : chaque article est extrait avec
    son prix **au kilo** (si le ticket indique un poids, ex. `0,535 kg x 2,49 €/kg`) ou **à l'unité**.
    Vous vérifiez/corrigez les lignes, puis enregistrez.
    - Un article jamais vu devient une **nouvelle référence**.
@@ -24,7 +25,7 @@ Les données restent **sur le téléphone** (IndexedDB). Pensez à exporter une 
 
 ### Lecture IA (facultative)
 
-L'OCR local peut se tromper sur des photos difficiles. Dans Réglages, vous pouvez saisir votre propre clé API
+La lecture locale suffit dans la plupart des cas. Pour les photos très difficiles, dans Réglages, vous pouvez saisir votre propre clé API
 Anthropic : la photo est alors lue par Claude (plus fiable, noms d'articles plus lisibles). La clé reste sur le téléphone.
 
 ## Installer sur le téléphone
@@ -49,5 +50,7 @@ npm test                      # tests de l'analyse des tickets et de la recherch
 - `js/search.js` — recherche par préfixe / suite de lettres
 - `js/db.js` — base locale, comparaison par magasin
 - `js/chart.js` — graphique SVG
-- `js/ocr.js` — Tesseract.js (copie locale dans `vendor/`, langue française)
+- `js/ocr.js` — préparation de la photo (recadrage sur le ticket), puis lecture
+- `js/paddle.js` — PaddleOCR sur le téléphone : détection, découpage des lignes, reconnaissance (modèles dans `vendor/paddleocr/`)
+- Tesseract.js (`vendor/tesseract/`) — lecture de secours si PaddleOCR ne peut pas tourner
 - `js/ai.js` — lecture facultative via l'API Claude (SDK officiel empaqueté dans `vendor/anthropic-sdk.mjs`)
