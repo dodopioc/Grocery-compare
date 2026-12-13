@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { parseReceipt } from '../js/parser.js';
 import { searchProducts, matchRank, highlightRange } from '../js/search.js';
 import { groupRows, fixCommonConfusions } from '../js/paddle.js';
+import { correctWithTotal } from '../js/verify.js';
 
 let failed = 0;
 function test(name, fn) {
@@ -143,6 +144,48 @@ test('OCR : regroupement des morceaux en lignes (ticket incliné)', () => {
 
 test('OCR : 0 lu à la place de O', () => {
   assert.equal(fixCommonConfusions('374558 F0IN P0T QUATTR0 20L 10.00'), '374558 FOIN POT QUATTRO 20L 10.00');
+});
+
+test('codes article mal lus retirés', () => {
+  const r = parseReceipt('T151990 JACINTHEX4 POT QUATTRO D1\n16.49\n374S59 FOIN PREMIUM MENTHE 20L\n6.79');
+  assert.deepEqual(r.items.map((i) => i.label), ['JACINTHEX4 POT QUATTRO D1', 'FOIN PREMIUM MENTHE 20L']);
+});
+
+test('correction des prix par le total : cas réel du ticket (16,99 lu 18,99)', () => {
+  const totals = [53, 18.99, 45.99, 6.79, 24.99, 16.49, 6.79, 10.99, 2.99, 3.49, 5.79, 8.99, 5.99];
+  const items = totals.map((t) => ({ label: 'x', quantity: 1, unit: 'unité', unitPrice: t, total: t }));
+  const alternatives = [
+    { from: '18.99', value: 16.99, score: 0.3 }, { from: '18.99', value: 19.99, score: 0.05 },
+    { from: '6.79', value: 5.79, score: 0.4 }, { from: '45.99', value: 46.99, score: 0.2 },
+  ];
+  const { items: out, corrected } = correctWithTotal(items, 209.28, alternatives);
+  assert.equal(corrected, 1);
+  assert.equal(out[1].total, 16.99);
+  assert.equal(out[1].unitPrice, 16.99);
+  assert.equal(out[1].corrected, 18.99);
+});
+
+test('correction des prix par le total : deux chiffres mal lus', () => {
+  const items = [12.5, 8.79, 3.2, 6.49].map((t) => ({ quantity: 1, unit: 'unité', unitPrice: t, total: t }));
+  // vrai : 12,50 + 6,79 + 3,20 + 5,49 = 27,98
+  const alternatives = [
+    { from: '8.79', value: 6.79, score: 0.35 }, { from: '8.79', value: 3.79, score: 0.02 },
+    { from: '6.49', value: 5.49, score: 0.3 }, { from: '6.49', value: 8.49, score: 0.1 },
+    { from: '12.50', value: 12.30, score: 0.05 },
+  ];
+  const { items: out, corrected } = correctWithTotal(items, 27.98, alternatives);
+  assert.equal(corrected, 2);
+  assert.deepEqual(out.map((i) => i.total), [12.5, 6.79, 3.2, 5.49]);
+});
+
+test('pas de correction si la somme est déjà juste', () => {
+  const items = [{ total: 2, quantity: 1, unit: 'unité', unitPrice: 2 }];
+  assert.equal(correctWithTotal(items, 2, [{ from: '2.00', value: 3, score: 1 }]).corrected, 0);
+});
+
+test('OCR : « € » lu « e » et séparateur décimal perdu', () => {
+  const r = parseReceipt('1053218 CAT DRY CHICKEN 4KG\n45.99e\n1053207 CAT SEN DRY/CHICKEN 2KG\n2499\nLe 09/12/2026 15:09 Ticket n 8826\nSAC CABAS  0,10 e');
+  assert.deepEqual(r.items.map((i) => [i.label, i.total]), [['CAT DRY CHICKEN 4KG', 45.99], ['CAT SEN DRY/CHICKEN 2KG', 24.99], ['SAC CABAS', 0.1]]);
 });
 
 test('recherche « cou » : pas de McDonald\'s, ordre pertinent', () => {

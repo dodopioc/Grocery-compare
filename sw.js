@@ -1,5 +1,5 @@
 // Service worker : l'application fonctionne hors ligne une fois ouverte.
-const VERSION = 'v3';
+const VERSION = 'v4';
 const SHELL = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css',
   'js/app.js', 'js/db.js', 'js/parser.js', 'js/search.js', 'js/text.js', 'js/chart.js', 'js/ocr.js', 'js/ai.js',
@@ -7,7 +7,7 @@ const SHELL = [
 ];
 // Module de lecture (≈ 30 Mo) : téléchargé une fois, puis disponible hors ligne
 const OCR = [
-  'js/paddle.js', 'vendor/ort/ort.wasm.min.mjs', 'vendor/ort/ort-wasm-simd-threaded.mjs', 'vendor/ort/ort-wasm-simd-threaded.wasm',
+  'js/paddle.js', 'js/verify.js', 'vendor/ort/ort.wasm.min.mjs', 'vendor/ort/ort-wasm-simd-threaded.mjs', 'vendor/ort/ort-wasm-simd-threaded.wasm',
   'vendor/paddleocr/det.onnx', 'vendor/paddleocr/rec.onnx', 'vendor/paddleocr/keys.txt',
 ];
 

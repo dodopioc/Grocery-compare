@@ -96,18 +96,59 @@ function findBoxes(prob, w, h, { thresh = 0.3, boxThresh = 0.5, minSide = 3, unc
   return boxes;
 }
 
+/**
+ * Décodage CTC glouton. Pour chaque caractère, on garde aussi les autres lectures
+ * possibles (ex. « 6 » à 70 %, « 8 » à 25 %) : elles servent à corriger les prix avec le total.
+ */
 function ctcDecode(data, steps, classes, dict) {
-  let text = '', last = -1, conf = 0, cnt = 0;
+  const chars = [];
+  let last = 0;
   for (let t = 0; t < steps; t++) {
-    let best = 0, bv = -Infinity;
     const o = t * classes;
-    for (let c = 0; c < classes; c++) if (data[o + c] > bv) { bv = data[o + c]; best = c; }
-    if (best !== 0 && best !== last) { text += dict[best - 1] ?? ''; conf += bv; cnt++; }
+    let best = 0, bv = -Infinity, second = 0, sv = -Infinity, third = 0, tv = -Infinity;
+    for (let c = 0; c < classes; c++) {
+      const v = data[o + c];
+      if (v > bv) { third = second; tv = sv; second = best; sv = bv; best = c; bv = v; }
+      else if (v > sv) { third = second; tv = sv; second = c; sv = v; }
+      else if (v > tv) { third = c; tv = v; }
+    }
+    if (best !== 0 && best !== last) {
+      chars.push({ c: dict[best - 1] ?? '', p: bv, alts: [] });
+    }
+    if (best !== 0 && chars.length) {
+      const ch = chars[chars.length - 1];
+      if (bv >= ch.p) {
+        ch.p = bv;
+        ch.alts = [[second, sv], [third, tv]].filter(([k]) => k !== 0).map(([k, v]) => [dict[k - 1] ?? '', v]);
+      }
+    }
     last = best;
   }
-  return { text, conf: cnt ? conf / cnt : 0 };
+  const text = chars.map((c) => c.c).join('');
+  const conf = chars.length ? chars.reduce((a, c) => a + c.p, 0) / chars.length : 0;
+  return { text, conf, chars };
 }
 
+const PRICE_RE = /\d{1,4}[.,]\d{2}/g;
+
+/** Autres valeurs plausibles d'un prix lu, d'après les hésitations du modèle sur chaque chiffre. */
+function priceAlternatives(dec) {
+  const out = [];
+  const t = dec.text;
+  for (const m of t.matchAll(PRICE_RE)) {
+    const base = m[0].replace(',', '.');
+    for (let i = 0; i < m[0].length; i++) {
+      const ch = dec.chars[m.index + i];
+      if (!ch || !/\d/.test(ch.c)) continue;
+      for (const [alt, p] of ch.alts) {
+        if (!/^\d$/.test(alt) || p < 0.005) continue;
+        const v = base.slice(0, i) + alt + base.slice(i + 1);
+        out.push({ from: base, value: Number(v), score: p / ch.p });
+      }
+    }
+  }
+  return out;
+}
 /** Regroupe les morceaux de texte en lignes du ticket, de haut en bas puis de gauche à droite. */
 export function groupRows(items) {
   const sorted = [...items].sort((a, b) => a.cy - b.cy);
@@ -138,51 +179,135 @@ export function fixCommonConfusions(line) {
     .join('');
 }
 
-/**
- * @param {HTMLCanvasElement} canvas image du ticket (recadrée, couleur, haute définition)
- * @returns {Promise<string>} texte, une ligne du ticket par ligne
- */
-export async function recognizeCanvas(canvas, onProgress = () => {}) {
-  const { ort, det, rec, dict } = await engine(onProgress);
-
-  // 1. Détection sur une version réduite (multiples de 32)
-  onProgress(25, 'Repérage des lignes du ticket…');
-  const detW = Math.min(1280, Math.ceil(canvas.width / 32) * 32);
-  const s = detW / canvas.width;
-  const detH = Math.min(8000, Math.ceil((canvas.height * s) / 32) * 32);
+/** Détection par bandes qui se chevauchent, chacune agrandie : aucun petit texte n'échappe. */
+async function detectTiled(ort, det, canvas, onProgress, { maxZoom = 1, maxDetW = 1280, bandRatio = 1.5 } = {}) {
+  const W = canvas.width, H = canvas.height;
+  // Détection à la résolution native (réduite au-delà de 1280 px) ; le zoom se fait ligne par ligne à la lecture
+  const zoom = Math.min(maxZoom, maxDetW / W);
+  const band = Math.round(W * bandRatio);
+  const overlap = Math.round(W * 0.25);
+  const starts = [];
+  for (let y = 0; ; y += band - overlap) {
+    starts.push(Math.min(y, Math.max(0, H - band)));
+    if (y + band >= H) break;
+  }
+  const all = [];
   const dc = document.createElement('canvas');
-  dc.width = detW; dc.height = detH;
   const dctx = dc.getContext('2d', { willReadFrequently: true });
-  dctx.fillStyle = '#fff';
-  dctx.fillRect(0, 0, detW, detH);
-  dctx.drawImage(canvas, 0, 0, canvas.width * s, canvas.height * s);
-  const detOut = await det.run({ [det.inputNames[0]]: toTensor(ort, dctx.getImageData(0, 0, detW, detH), 0, 1) });
-  const prob = detOut[det.outputNames[0]].data;
-  const boxes = findBoxes(prob, detW, detH);
+  for (let k = 0; k < starts.length; k++) {
+    const y0 = starts[k];
+    const h = Math.min(band, H - y0);
+    const dw = Math.ceil((W * zoom) / 32) * 32, dh = Math.ceil((h * zoom) / 32) * 32;
+    dc.width = dw; dc.height = dh;
+    dctx.fillStyle = '#fff';
+    dctx.fillRect(0, 0, dw, dh);
+    dctx.drawImage(canvas, 0, y0, W, h, 0, 0, W * zoom, h * zoom);
+    const out = await det.run({ [det.inputNames[0]]: toTensor(ort, dctx.getImageData(0, 0, dw, dh), 0, 1) });
+    for (const b of findBoxes(out[det.outputNames[0]].data, dw, dh)) {
+      all.push({ cx: b.cx / zoom, cy: y0 + b.cy / zoom, len: b.len / zoom, thick: b.thick / zoom, angle: b.angle });
+    }
+    onProgress(10 + Math.round(((k + 1) / starts.length) * 20), 'Repérage des lignes du ticket…');
+  }
+  // Doublons dans les zones de chevauchement : on garde le morceau le plus long (non coupé)
+  all.sort((a, b) => b.len - a.len);
+  const kept = [];
+  for (const b of all) {
+    const dup = kept.some((k) => {
+      const ox = Math.min(b.cx + b.len / 2, k.cx + k.len / 2) - Math.max(b.cx - b.len / 2, k.cx - k.len / 2);
+      const oy = Math.min(b.cy + b.thick / 2, k.cy + k.thick / 2) - Math.max(b.cy - b.thick / 2, k.cy - k.thick / 2);
+      return ox > 0 && oy > 0 && (ox * oy) / Math.min(b.len * b.thick, k.len * k.thick) > 0.5;
+    });
+    if (!dup) kept.push(b);
+  }
+  return kept;
+}
 
-  // 2. Reconnaissance de chaque morceau, redressé, dans l'image en pleine définition
-  const items = [];
+/** Découpe une ligne redressée et zoomée à 48 px de haut, avec variantes (marge, contraste). */
+function cropLine(rctx, rc, canvas, b, { pad = 1, contrast = false } = {}) {
+  const len = b.len * (1 + (pad - 1) * 0.3), thick = b.thick * pad;
+  const H = 48;
+  const W = Math.max(16, Math.min(1600, Math.round((len / thick) * H)));
+  rc.width = W; rc.height = H;
+  rctx.setTransform(1, 0, 0, 1, 0, 0);
+  rctx.fillStyle = '#fff';
+  rctx.fillRect(0, 0, W, H);
+  rctx.translate(W / 2, H / 2);
+  rctx.scale(W / len, H / thick);
+  rctx.rotate(-b.angle);
+  rctx.translate(-b.cx, -b.cy);
+  rctx.drawImage(canvas, 0, 0);
+  const img = rctx.getImageData(0, 0, W, H);
+  if (contrast) {
+    const d = img.data;
+    const hist = new Uint32Array(256);
+    for (let i = 0; i < d.length; i += 4) hist[(0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]) | 0]++;
+    const n = W * H;
+    let lo = 0, hi = 255, acc = 0;
+    while (lo < 255 && (acc += hist[lo]) < n * 0.02) lo++;
+    acc = 0;
+    while (hi > 0 && (acc += hist[hi]) < n * 0.25) hi--; // le fond (papier) occupe beaucoup de place
+    const r = Math.max(1, hi - lo);
+    for (let i = 0; i < d.length; i += 4) {
+      const g = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+      const v = Math.max(0, Math.min(255, ((g - lo) / r) * 255));
+      d[i] = d[i + 1] = d[i + 2] = v;
+    }
+  }
+  return img;
+}
+
+/**
+ * @param {HTMLCanvasElement} canvas image du ticket (recadrée, couleur, pleine définition)
+ * @returns {Promise<{text: string, alternatives: Array<{from:string, value:number, score:number}>}>}
+ */
+export async function recognizeCanvas(canvas, onProgress = () => {}, detOptions = {}) {
+  const { ort, det, rec, dict } = await engine(onProgress);
+  onProgress(10, 'Repérage des lignes du ticket…');
+  const boxes = await detectTiled(ort, det, canvas, onProgress, detOptions);
+
   const rc = document.createElement('canvas');
   const rctx = rc.getContext('2d', { willReadFrequently: true });
+  const read = async (b, opt) => {
+    const out = await rec.run({ [rec.inputNames[0]]: toTensor(ort, cropLine(rctx, rc, canvas, b, opt), 0.5, 0.5) });
+    const t = out[rec.outputNames[0]];
+    return ctcDecode(t.data, t.dims[1], t.dims[2], dict);
+  };
+
+  const items = [];
+  const alternatives = [];
   for (let i = 0; i < boxes.length; i++) {
     const b = boxes[i];
-    const len = b.len / s, thick = b.thick / s;
-    const H = 48;
-    const W = Math.max(16, Math.min(1600, Math.round((len / thick) * H)));
-    rc.width = W; rc.height = H;
-    rctx.setTransform(1, 0, 0, 1, 0, 0);
-    rctx.fillStyle = '#fff';
-    rctx.fillRect(0, 0, W, H);
-    rctx.translate(W / 2, H / 2);
-    rctx.scale(W / len, H / thick);
-    rctx.rotate(-b.angle);
-    rctx.translate(-b.cx / s, -b.cy / s);
-    rctx.drawImage(canvas, 0, 0);
-    const out = await rec.run({ [rec.inputNames[0]]: toTensor(ort, rctx.getImageData(0, 0, W, H), 0.5, 0.5) });
-    const t = out[rec.outputNames[0]];
-    const { text, conf } = ctcDecode(t.data, t.dims[1], t.dims[2], dict);
-    if (text.trim() && conf > 0.5) items.push({ ...b, text: text.trim(), conf });
-    if (i % 4 === 0) onProgress(30 + Math.round((i / boxes.length) * 68), 'Lecture du ticket…');
+    let dec = await read(b);
+    // Les prix (et les lignes douteuses) sont relus plusieurs fois avec d'autres réglages
+    const hasPrice = /\d[.,]\d/.test(dec.text);
+    if (hasPrice || (dec.conf < 0.85 && /\d/.test(dec.text))) {
+      const variants = [dec, await read(b, { pad: 1.3 }), await read(b, { contrast: true }), await read(b, { pad: 1.15, contrast: true })];
+      // Vote sur la valeur lue (« 6.79 », « 6.79e », « 6.79 电 » comptent pour la même lecture).
+      // Une lecture au format prix complet l'emporte sur une lecture tronquée (« 45.9 », « 2499 »).
+      const keyOf = (t) => {
+        const m = [...t.matchAll(PRICE_RE)].pop();
+        return m ? m[0].replace(',', '.') : t.replace(/[^0-9A-Za-z%.,/]+/g, '');
+      };
+      const votes = new Map();
+      for (const v of variants) {
+        const k = keyOf(v.text);
+        votes.set(k, (votes.get(k) || 0) + v.conf + (/^\d{1,4}\.\d{2}$/.test(k) ? 0.5 : 0));
+      }
+      const ranked = [...votes.entries()].sort((x, y) => y[1] - x[1]);
+      const bestKey = ranked[0][0];
+      // On garde le texte le plus propre parmi les lectures gagnantes (sans déchet en fin de ligne)
+      dec = variants.filter((v) => keyOf(v.text) === bestKey)
+        .sort((x, y) => (x.text.trim().length - y.text.trim().length) || (y.conf - x.conf))[0];
+      // Les autres lectures et les chiffres hésitants deviennent des alternatives
+      for (const v of variants) alternatives.push(...priceAlternatives(v));
+      if (/^\d{1,4}\.\d{2}$/.test(bestKey)) {
+        for (const [k, score] of ranked.slice(1)) {
+          if (/^\d{1,4}\.\d{2}$/.test(k)) alternatives.push({ from: bestKey, value: Number(k), score: (score / ranked[0][1]) * 0.9 });
+        }
+      }
+    }
+    if (dec.text.trim() && dec.conf > 0.5) items.push({ ...b, text: dec.text.trim(), conf: dec.conf });
+    if (i % 3 === 0) onProgress(30 + Math.round((i / boxes.length) * 68), 'Lecture du ticket…');
   }
-  return groupRows(items).map(fixCommonConfusions).join('\n');
+  return { text: groupRows(items).map(fixCommonConfusions).join('\n'), alternatives };
 }

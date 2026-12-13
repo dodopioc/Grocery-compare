@@ -123,7 +123,7 @@ export async function prepareImage(file, { targetWidth = 1400, maxHeight = 6000,
  * Lit le ticket : PaddleOCR (précis) ; Tesseract en secours si PaddleOCR ne peut pas tourner.
  * @param {File|Blob} file
  * @param {(pct:number, label:string)=>void} onProgress
- * @returns {Promise<string>} texte brut
+ * @returns {Promise<{text: string, alternatives: Array}>} texte brut et lectures alternatives des prix
  */
 export async function recognize(file, onProgress = () => {}) {
   onProgress(2, 'Préparation de l\'image…');
@@ -131,12 +131,12 @@ export async function recognize(file, onProgress = () => {}) {
     // Photo en pleine définition, seulement recadrée sur le ticket (aucune compression)
     const canvas = await prepareImage(file, { targetWidth: 2000, maxHeight: 9000, binarize: false });
     const { recognizeCanvas } = await import('./paddle.js');
-    const text = await recognizeCanvas(canvas, onProgress);
+    const res = await recognizeCanvas(canvas, onProgress);
     onProgress(100, 'Terminé');
-    return text;
+    return res;
   } catch (e) {
     console.warn('PaddleOCR indisponible, lecture de secours avec Tesseract', e);
-    return recognizeTesseract(file, onProgress);
+    return { text: await recognizeTesseract(file, onProgress), alternatives: [] };
   }
 }
 

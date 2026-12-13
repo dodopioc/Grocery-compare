@@ -7,8 +7,8 @@
 import { normalize, round2, toNumber, prettyName } from './text.js';
 
 const PRICE = String.raw`-?\d{1,4}[.,]\d{2}`;
-const PRICE_AT_END = new RegExp(String.raw`(${PRICE})\s*(?:€|eur|euros?)?\s*(?:[a-d]|\d{1,2}|\*|[a-d]\d)?[\s\\|.,;:'"_~*-]*$`, 'i');
-const ONLY_PRICE = new RegExp(String.raw`^[\s=:;|'"*.,_~-]*(${PRICE})\s*(?:€|eur)?\s*[a-d]?\s*$`, 'i');
+const PRICE_AT_END = new RegExp(String.raw`(${PRICE})\s*(?:€|eur|euros?|[ec](?![a-z]))?\s*(?:[a-d]|\d{1,2}|\*|[a-d]\d)?[\s\\|.,;:'"_~*-]*$`, 'i');
+const ONLY_PRICE = new RegExp(String.raw`^[\s=:;|'"*.,_~-]*(${PRICE})\s*(?:€|eur|[ec])?\s*[a-d]?\s*$`, 'i');
 const WEIGHT = /(\d{1,3}[.,]\d{1,3})\s*k\s*g\s*[x×*]\s*(\d{1,4}[.,]\d{2})\s*(?:€|eur|euros?)?\s*(?:\/\s*k\s*g)?/i;
 const QTY = /(?:^|\s)(\d{1,3})\s*[x×*]\s*(\d{1,4}[.,]\d{2})\s*(?:€|eur)?(?:\s*\/?\s*u(?:nit[eé])?\b)?/i;
 
@@ -58,7 +58,9 @@ function hasWord(s) {
 function stripLeadingNoise(s) {
   const t = s.trim().split(/\s+/);
   const noLetters = (w) => w !== undefined && !/[a-zà-ÿ]/i.test(w);
-  while (t.length > 1 && noLetters(t[0]) && (/[^0-9]/.test(t[0]) || t[0].length >= 4 || noLetters(t[1]))) t.shift();
+  // code article mal lu : « T151990 », « 374S59 » (≥ 4 chiffres, au plus une lettre)
+  const isCode = (w) => (w.match(/\d/g) || []).length >= 4 && (w.match(/[a-zà-ÿ]/gi) || []).length <= 1;
+  while (t.length > 1 && (isCode(t[0]) || (noLetters(t[0]) && (/[^0-9]/.test(t[0]) || t[0].length >= 4 || noLetters(t[1]))))) t.shift();
   return t.join(' ');
 }
 
@@ -150,7 +152,12 @@ export function parseReceipt(text) {
     }
 
     // Prix seul sur la ligne (OCR qui sépare les colonnes)
-    const op = raw.match(ONLY_PRICE);
+    let op = raw.match(ONLY_PRICE);
+    // Séparateur décimal perdu à la lecture (« 2499 » pour 24,99), seulement si un libellé attend son prix
+    if (!op && pendingLabel) {
+      const m = raw.match(/^[\s=:;|'"*.,_~-]*(\d{3,5})\s*(?:€|eur|[ec])?\s*$/i);
+      if (m) op = [m[0], m[1].slice(0, -2) + '.' + m[1].slice(-2)];
+    }
     if (op) {
       if (pendingLabel) {
         const it = makeItem(pendingLabel, toNumber(op[1]));

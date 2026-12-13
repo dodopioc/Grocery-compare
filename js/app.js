@@ -1,5 +1,6 @@
 import * as db from './db.js';
 import { parseReceipt } from './parser.js';
+import { correctWithTotal } from './verify.js';
 import { searchProducts, highlightRange } from './search.js';
 import { drawPriceChart } from './chart.js';
 import { formatPrice, formatDate, unitLabel, normalize, prettyName, round2, toNumber } from './text.js';
@@ -110,9 +111,13 @@ async function handlePhoto(file) {
       scan.rawText = '(lecture par l\'IA)';
     } else {
       const { recognize } = await import('./ocr.js');
-      const text = await recognize(file, setProgress);
+      const { text, alternatives } = await recognize(file, setProgress);
       scan.rawText = text;
       result = parseReceipt(text);
+      // Vérification par le total : corrige les chiffres mal lus
+      const fixed = correctWithTotal(result.items, result.total, alternatives);
+      result.items = fixed.items;
+      if (fixed.corrected) toast(`${fixed.corrected} prix corrigé(s) grâce au total du ticket`, 4000);
     }
     if (result.date && !scan.dateTouched) $('#receipt-date').value = result.date;
     scan.ticketTotal = result.total;
@@ -209,6 +214,7 @@ function lineEditor(l, i) {
         onclick: () => { scan.lines.splice(i, 1); renderLines(); } }, '✕'),
     ),
     h('div', { class: 'line-meta' }, h('span', { class: 'line-label' }, l.label ? 'Ticket : ' + l.label : ''), badge),
+    l.corrected ? h('div', { class: 'line-fix' }, `✔ Prix corrigé grâce au total (lu ${formatPrice(l.corrected)})`) : null,
     h('div', { class: 'line-grid' },
       field('Quantité', 'quantity'),
       h('label', {}, 'Unité', h('select', { onchange: (e) => (l.unit = e.target.value) },
