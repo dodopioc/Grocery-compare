@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Comparo Courses</title>
+  <meta name="description" content="Comparez le prix de vos courses entre magasins à partir de vos tickets de caisse.">
+  <meta name="theme-color" content="#1f7a4d">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Comparo">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/icon-180.png">
+  <link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+  <header class="topbar">
+    <h1 id="title">Comparo Courses</h1>
+  </header>
+
+  <main>
+    <!-- ============ SCANNER ============ -->
+    <section id="view-scan" class="view" data-title="Nouveau ticket">
+      <div id="scan-step1">
+        <div class="card">
+          <h2>1. Le magasin</h2>
+          <label>Magasin
+            <select id="store-select"></select>
+          </label>
+          <div id="new-store-fields">
+            <label>Nom du magasin <input id="store-name" placeholder="ex. Intermarché" autocomplete="off" list="store-names"></label>
+            <datalist id="store-names"></datalist>
+            <label>Ville <input id="store-city" placeholder="ex. Lyon" autocomplete="off"></label>
+            <label>Adresse exacte <span class="muted">(facultatif)</span> <input id="store-address" placeholder="ex. 12 rue de la République" autocomplete="off"></label>
+          </div>
+          <label>Date d'achat <input type="date" id="receipt-date"></label>
+        </div>
+
+        <div class="card">
+          <h2>2. Le ticket de caisse</h2>
+          <p class="muted small">Posez le ticket à plat, bien éclairé, et cadrez-le en entier.</p>
+          <div class="btn-row">
+            <label class="btn primary file-btn">📷 Prendre en photo
+              <input type="file" id="photo-camera" accept="image/*" capture="environment" hidden>
+            </label>
+            <label class="btn file-btn">🖼️ Choisir une image
+              <input type="file" id="photo-gallery" accept="image/*" hidden>
+            </label>
+          </div>
+          <label class="switch-line" id="ai-toggle-line" hidden>
+            <input type="checkbox" id="use-ai"> Lecture par l'IA (plus précise, nécessite internet)
+          </label>
+          <button class="btn link" id="manual-entry">✏️ Saisir les articles à la main</button>
+        </div>
+
+        <div class="card" id="progress-card" hidden>
+          <img id="photo-preview" alt="Ticket photographié">
+          <div class="progress"><div id="progress-bar"></div></div>
+          <p id="progress-label" class="muted small"></p>
+        </div>
+      </div>
+
+      <div id="scan-step2" hidden>
+        <div class="card">
+          <h2>3. Vérifiez les articles</h2>
+          <p class="muted small">Corrigez si besoin. Choisissez un nom déjà connu pour regrouper l'article avec vos achats précédents.</p>
+          <p id="review-store" class="small"></p>
+        </div>
+        <div id="review-lines"></div>
+        <datalist id="product-names"></datalist>
+        <button class="btn" id="add-line">＋ Ajouter une ligne</button>
+        <div class="card totals">
+          <div>Total des lignes : <strong id="lines-sum">0,00 €</strong></div>
+          <div id="ticket-total-line" class="muted small"></div>
+        </div>
+        <details class="card" id="raw-text-box"><summary>Texte lu sur le ticket</summary><pre id="raw-text"></pre></details>
+        <div class="btn-row sticky-actions">
+          <button class="btn" id="cancel-review">Annuler</button>
+          <button class="btn primary" id="save-receipt">Enregistrer le ticket</button>
+        </div>
+      </div>
+
+      <div id="scan-step3" hidden>
+        <div class="card success">
+          <h2>✅ Ticket enregistré</h2>
+          <p id="save-summary"></p>
+        </div>
+        <div id="save-insights"></div>
+        <div class="btn-row">
+          <button class="btn primary" id="new-receipt">Scanner un autre ticket</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ COMPARER ============ -->
+    <section id="view-compare" class="view" data-title="Comparer" hidden>
+      <div class="search-box">
+        <span aria-hidden="true">🔍</span>
+        <input type="search" id="search" placeholder="Rechercher un article (ex. courgette)" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search">
+      </div>
+      <div id="search-results"></div>
+      <div id="product-detail" hidden></div>
+    </section>
+
+    <!-- ============ HISTORIQUE ============ -->
+    <section id="view-history" class="view" data-title="Mes tickets" hidden>
+      <div id="history-list"></div>
+    </section>
+
+    <!-- ============ RÉGLAGES ============ -->
+    <section id="view-settings" class="view" data-title="Réglages" hidden>
+      <div class="card">
+        <h2>Mes magasins</h2>
+        <div id="stores-list"></div>
+      </div>
+      <div class="card">
+        <h2>Lecture des tickets par l'IA <span class="muted small">(facultatif)</span></h2>
+        <p class="small muted">Par défaut, le ticket est lu directement sur le téléphone, sans internet. Pour une lecture plus fiable
+          (libellés abrégés, photos difficiles), vous pouvez utiliser Claude avec votre propre clé API Anthropic
+          (console.anthropic.com). La clé reste enregistrée uniquement sur ce téléphone ; la photo du ticket est alors envoyée à Anthropic.</p>
+        <label>Clé API <input type="password" id="api-key" placeholder="sk-ant-…" autocomplete="off"></label>
+        <div class="btn-row">
+          <button class="btn" id="save-key">Enregistrer la clé</button>
+          <button class="btn link" id="remove-key">Supprimer</button>
+        </div>
+      </div>
+      <div class="card">
+        <h2>Sauvegarde</h2>
+        <p class="small muted">Vos données sont stockées uniquement sur ce téléphone. Exportez-les régulièrement pour ne rien perdre.</p>
+        <div class="btn-row">
+          <button class="btn" id="export">⬇️ Exporter</button>
+          <label class="btn file-btn">⬆️ Importer <input type="file" id="import" accept="application/json,.json" hidden></label>
+        </div>
+        <button class="btn danger link" id="clear-all">Effacer toutes les données</button>
+      </div>
+      <div class="card">
+        <h2>Installer l'application</h2>
+        <p class="small"><strong>iPhone (Safari)</strong> : bouton Partager ⬆️ puis « Sur l'écran d'accueil ».<br>
+          <strong>Android (Chrome)</strong> : menu ⋮ puis « Installer l'application ».</p>
+        <button class="btn primary" id="install-btn" hidden>Installer maintenant</button>
+        <p class="small muted" id="stats"></p>
+      </div>
+    </section>
+  </main>
+
+  <nav class="tabbar">
+    <button data-view="scan" class="active"><span>📷</span>Scanner</button>
+    <button data-view="compare"><span>🔍</span>Comparer</button>
+    <button data-view="history"><span>🧾</span>Tickets</button>
+    <button data-view="settings"><span>⚙️</span>Réglages</button>
+  </nav>
+
+  <div id="toast" role="status" hidden></div>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

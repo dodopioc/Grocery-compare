@@ -1,0 +1,221 @@
+// Analyse du texte d'un ticket de caisse (issu de l'OCR) en lignes d'articles.
+// Gère les formats français courants :
+//   COURGETTE VRAC                 1,33
+//     0,535 kg x 2,49 EUR/kg
+//   YAOURT NATURE x4   2 x 1,25     2,50
+//   REMISE FIDELITE               -0,50
+import { normalize, round2, toNumber, prettyName } from './text.js';
+
+const PRICE = String.raw`-?\d{1,4}[.,]\d{2}`;
+const PRICE_AT_END = new RegExp(String.raw`(${PRICE})\s*(?:€|eur|euros?)?\s*(?:[a-d]|\d{1,2}|\*|[a-d]\d)?\s*$`, 'i');
+const ONLY_PRICE = new RegExp(String.raw`^\s*(${PRICE})\s*(?:€|eur)?\s*[a-d]?\s*$`, 'i');
+const WEIGHT = /(\d{1,3}[.,]\d{1,3})\s*k\s*g\s*[x×*]\s*(\d{1,4}[.,]\d{2})\s*(?:€|eur|euros?)?\s*(?:\/\s*k\s*g)?/i;
+const QTY = /(?:^|\s)(\d{1,3})\s*[x×*]\s*(\d{1,4}[.,]\d{2})\s*(?:€|eur)?(?:\s*\/?\s*u(?:nit[eé])?\b)?/i;
+
+// Lignes qui ne sont pas des articles
+const SKIP = [
+  /\bsous[ -]?total\b/, /\btotal\b/, /\btva\b/, /\bt\.v\.a\b/, /\bht\b/, /\bttc\b/,
+  /\bcb\b/, /\bcarte\b/, /\bvisa\b/, /\bmastercard\b/, /\bespeces?\b/, /\brendu\b/,
+  /\bmonnaie\b/, /\ba payer\b/, /\bpaiement\b/, /\breglement\b/, /\bmerci\b/,
+  /\bticket\b/, /\bcaisse\b/, /\bcaissier/, /\bsiret\b/, /\bsiren\b/, /\btel\b/,
+  /\bwww\b/, /\.fr\b/, /\.com\b/, /\bfidelite\b.*\bsolde\b/, /\bsolde\b/, /\bcagnotte\b/,
+  /\bnombre d.?articles?\b/, /\bnb\.? ?articles?\b/, /\barticles?\b\s*:?\s*\d+\s*$/,
+  /\bmontant\b/, /\beuros?\b\s*$/, /\bauto(risation)?\b/, /\btransaction\b/, /\bsans contact\b/,
+  /\bdebit\b/, /\bcredit\b/, /\bclient\b/, /\bbienvenue\b/, /\ba bientot\b/, /\bhoraires?\b/,
+  /\bouvert\b/, /\bmagasin\b/, /\bdate\b/, /\bheure\b/, /\bn[°o] ?\d+/, /\bcheque\b/,
+];
+const DISCOUNT = /^(remise|reduc|reduction|bon|coupon|avantage|offre|ristourne)$/;
+
+function isSkipped(norm) {
+  return SKIP.some((re) => re.test(norm));
+}
+
+function letters(s) {
+  return (s.match(/[a-zà-ÿ]/gi) || []).length;
+}
+
+function cleanLabel(s) {
+  return s
+    .replace(/[|_~=]+/g, ' ')
+    .replace(/\s+[a-d]\s*$/i, '') // code TVA isolé en fin de libellé
+    .replace(/^[\s\-*.:>]+|[\s\-*.:]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function parseDate(line) {
+  const m = line.match(/\b(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{2}|\d{4})\b/);
+  if (!m) return null;
+  let [, d, mo, y] = m;
+  d = +d; mo = +mo; y = +y;
+  if (y < 100) y += 2000;
+  if (d < 1 || d > 31 || mo < 1 || mo > 12 || y < 2000 || y > 2100) return null;
+  return `${y}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+}
+
+function makeItem(label, total) {
+  return { label: cleanLabel(label), quantity: 1, unit: 'unité', unitPrice: total, total };
+}
+
+/**
+ * @param {string} text texte brut du ticket
+ * @returns {{items: Array<{label,quantity,unit,unitPrice,total}>, total: number|null, date: string|null}}
+ */
+export function parseReceipt(text) {
+  const lines = String(text || '').split(/\r?\n/).map((l) => l.replace(/\t/g, ' ').trim()).filter(Boolean);
+  const items = [];
+  let total = null;
+  let date = null;
+  let pendingLabel = null; // libellé sans prix, en attente d'une ligne de poids / prix
+  let pendingMeasure = null; // poids/quantité lu avant le libellé
+  let lastItemLine = -2; // index de ligne du dernier article créé
+
+  const applyMeasure = (item, m) => {
+    item.quantity = m.quantity;
+    item.unit = m.unit;
+    item.unitPrice = m.unitPrice;
+    if (!Number.isFinite(item.total)) item.total = m.total;
+  };
+
+  lines.forEach((raw, i) => {
+    const norm = normalize(raw);
+    if (!date) date = parseDate(raw);
+
+    // Total du ticket
+    if (/\btotal\b/.test(norm) && !/sous[ -]?total/.test(norm)) {
+      const m = raw.match(PRICE_AT_END);
+      if (m && total === null) total = toNumber(m[1]);
+      pendingLabel = null;
+      return;
+    }
+
+    // Ligne de poids : « 0,535 kg x 2,49 €/kg  1,33 »
+    const w = raw.match(WEIGHT);
+    if (w) {
+      const quantity = toNumber(w[1]);
+      const unitPrice = toNumber(w[2]);
+      const after = raw.slice(w.index + w[0].length);
+      const tm = after.match(PRICE_AT_END);
+      const lineTotal = tm ? toNumber(tm[1]) : round2(quantity * unitPrice);
+      const measure = { quantity, unit: 'kg', unitPrice, total: lineTotal };
+      const before = cleanLabel(raw.slice(0, w.index));
+      if (letters(before) >= 3 && !isSkipped(normalize(before))) {
+        const it = makeItem(before, lineTotal);
+        applyMeasure(it, measure);
+        items.push(it);
+        lastItemLine = i;
+      } else if (pendingLabel) {
+        const it = makeItem(pendingLabel, lineTotal);
+        applyMeasure(it, measure);
+        items.push(it);
+        lastItemLine = i;
+      } else if (items.length && lastItemLine === i - 1 && items[items.length - 1].unit !== 'kg') {
+        applyMeasure(items[items.length - 1], measure);
+      } else {
+        pendingMeasure = measure;
+      }
+      pendingLabel = null;
+      return;
+    }
+
+    // Prix seul sur la ligne (OCR qui sépare les colonnes)
+    const op = raw.match(ONLY_PRICE);
+    if (op) {
+      if (pendingLabel) {
+        const it = makeItem(pendingLabel, toNumber(op[1]));
+        if (pendingMeasure) { applyMeasure(it, pendingMeasure); pendingMeasure = null; }
+        items.push(it);
+        lastItemLine = i;
+      }
+      pendingLabel = null;
+      return;
+    }
+
+    if (isSkipped(norm)) { pendingLabel = null; return; }
+
+    // Ligne « 3 x 1,05 » sans total, sous le libellé
+    const q0 = raw.match(QTY);
+    if (q0 && letters(raw.replace(q0[0], '')) < 2 && !new RegExp(PRICE).test(raw.slice(q0.index + q0[0].length))) {
+      const quantity = toNumber(q0[1]);
+      const unitPrice = toNumber(q0[2]);
+      const measure = { quantity, unit: 'unité', unitPrice, total: round2(quantity * unitPrice) };
+      if (pendingLabel) {
+        const it = makeItem(pendingLabel, measure.total);
+        applyMeasure(it, measure);
+        items.push(it);
+        lastItemLine = i;
+      } else if (items.length && lastItemLine === i - 1) {
+        const prev = items[items.length - 1];
+        prev.quantity = quantity;
+        prev.unit = 'unité';
+        prev.unitPrice = unitPrice;
+      }
+      pendingLabel = null;
+      return;
+    }
+
+    const pm = raw.match(PRICE_AT_END);
+    if (pm) {
+      const price = toNumber(pm[1]);
+      let label = raw.slice(0, pm.index);
+      // Remise : on la déduit de l'article précédent
+      if (price < 0 || DISCOUNT.test(norm.split(' ')[0])) {
+        if (items.length) {
+          const prev = items[items.length - 1];
+          prev.total = round2(prev.total - Math.abs(price));
+          if (prev.unit === 'unité') prev.unitPrice = round2(prev.total / prev.quantity);
+        }
+        pendingLabel = null;
+        return;
+      }
+      // Quantité dans la ligne : « YAOURT 2 x 1,25  2,50 »
+      const q = label.match(QTY);
+      let measure = null;
+      if (q) {
+        const quantity = toNumber(q[1]);
+        const unitPrice = toNumber(q[2]);
+        if (quantity >= 1 && Math.abs(quantity * unitPrice - price) <= 0.02 + 0.01 * quantity) {
+          measure = { quantity, unit: 'unité', unitPrice, total: price };
+          label = label.slice(0, q.index);
+        }
+      }
+      label = cleanLabel(label);
+      if (letters(label) < 2) {
+        // Ligne « 2 x 1,25  2,50 » sous le libellé
+        if (measure && pendingLabel) {
+          const it = makeItem(pendingLabel, price);
+          applyMeasure(it, measure);
+          items.push(it);
+          lastItemLine = i;
+        } else if (measure && items.length && lastItemLine === i - 1) {
+          applyMeasure(items[items.length - 1], measure);
+        }
+        pendingLabel = null;
+        return;
+      }
+      const it = makeItem(label, price);
+      if (measure) applyMeasure(it, measure);
+      else if (pendingMeasure) applyMeasure(it, pendingMeasure);
+      pendingMeasure = null;
+      items.push(it);
+      lastItemLine = i;
+      pendingLabel = null;
+      return;
+    }
+
+    // Libellé sans prix : on le garde pour la ligne suivante
+    pendingLabel = letters(raw) >= 3 && !parseDate(raw) ? raw : null;
+  });
+
+  const clean = items
+    .filter((it) => it.label && Number.isFinite(it.total) && it.total > 0)
+    .map((it) => ({
+      ...it,
+      label: it.label,
+      name: prettyName(it.label),
+      quantity: round2(it.quantity * 1000) / 1000 || 1,
+      unitPrice: round2(it.unitPrice),
+      total: round2(it.total),
+    }));
+  return { items: clean, total, date };
+}
